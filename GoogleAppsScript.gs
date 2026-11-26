@@ -349,6 +349,21 @@ function saveStateToSheets(ss, state) {
   ledgerSheet.clear();
   var ledgerRows = [['Store Name', 'Party / Sales Person', 'Role', 'Total Incurred (ETB)', 'Total Paid (ETB)', 'Balance Due (ETB)', 'Status']];
 
+  // 8. Human-friendly Tables: Factory Restocks
+  var restockSheet = getOrCreateSheet(ss, 'Factory_Restocks');
+  restockSheet.clear();
+  var restockRows = [['Store Name', 'Restock ID', 'Arrival Date', 'Invoice / Batch #', 'Factory / Supplier', 'Units Received', 'Total Value (ETB)', 'Products Received Summary', 'Received By', 'Notes']];
+
+  // 9. Human-friendly Tables: Damaged Goods
+  var damageSheet = getOrCreateSheet(ss, 'Damaged_Goods');
+  damageSheet.clear();
+  var damageRows = [['Store Name', 'Damage ID', 'Date', 'Product SKU', 'Product Name', 'Qty Damaged', 'Unit Price (ETB)', 'Loss Value (ETB)', 'Damage Reason', 'Reported By', 'Notes']];
+
+  // 10. Human-friendly Tables: Monthly Initial Stock Snapshots
+  var snapshotSheet = getOrCreateSheet(ss, 'Monthly_Initial_Stock');
+  snapshotSheet.clear();
+  var snapshotRows = [['Store Name', 'Snapshot ID', 'Month', 'Date Recorded', 'Total Initial Units', 'Initial Valuation (ETB)', 'Recorded By', 'Notes']] ;
+
   // Populate data per store
   (state.stores || []).forEach(function(store) {
     var sData = (state.storeData && state.storeData[store.id]) || { products: [], drivers: [], trips: [], payments: [] };
@@ -423,6 +438,22 @@ function saveStateToSheets(ss, state) {
       var status = bal > 0 ? 'Due' : 'Clear';
       ledgerRows.push([store.name, entry.party, entry.role, entry.incurred, entry.paid, bal, status]);
     });
+
+    // 8. Factory Restocks per store
+    (sData.restocks || []).forEach(function(r) {
+      var summary = (r.items || []).map(function(item) { return item.quantity + 'x ' + item.productName; }).join(', ');
+      restockRows.push([store.name, r.id, r.date, r.invoiceNo || '', r.supplier || '', r.totalUnits || 0, r.totalValue || 0, summary, r.receivedBy || '', r.note || '']);
+    });
+
+    // 9. Damaged Goods per store
+    (sData.damagedGoods || []).forEach(function(d) {
+      damageRows.push([store.name, d.id, d.date, d.sku || '', d.productName || '', d.quantity || 0, d.unitPrice || 0, d.lossValue || 0, d.reason || '', d.reportedBy || '', d.note || '']);
+    });
+
+    // 10. Monthly Initial Stock Snapshots per store
+    (sData.monthlySnapshots || []).forEach(function(s) {
+      snapshotRows.push([store.name, s.id, s.month, s.date, s.totalUnits || 0, s.totalValuation || 0, s.recordedBy || '', s.note || '']);
+    });
   });
 
   // Safety: Only overwrite Products tab if valid product rows exist! Never clear into empty sheet
@@ -434,6 +465,9 @@ function saveStateToSheets(ss, state) {
   writeSheetData(tripSheet, tripRows);
   writeSheetData(paySheet, payRows);
   writeSheetData(ledgerSheet, ledgerRows);
+  writeSheetData(restockSheet, restockRows);
+  writeSheetData(damageSheet, damageRows);
+  writeSheetData(snapshotSheet, snapshotRows);
 
   // Sync Log sheet
   var logSheet = getOrCreateSheet(ss, 'Sync_Log');

@@ -371,7 +371,7 @@ function getStoreData() {
     }
   }
   if (currentStoreId && !state.storeData[currentStoreId]) {
-    state.storeData[currentStoreId] = { products: [], drivers: [], trips: [], payments: [] };
+    state.storeData[currentStoreId] = { products: [], drivers: [], trips: [], payments: [], restocks: [], damagedGoods: [], monthlySnapshots: [] };
   }
   if (!currentStoreId || !state.storeData[currentStoreId]) return null;
   return state.storeData[currentStoreId];
@@ -894,7 +894,7 @@ if (storeForm) {
     if (!name) return;
     const id = 'store_' + Date.now();
     state.stores.push({ id, name });
-    state.storeData[id] = { products: [], drivers: [], trips: [], payments: [] };
+    state.storeData[id] = { products: [], drivers: [], trips: [], payments: [], restocks: [], damagedGoods: [], monthlySnapshots: [] };
     saveState();
     storeForm.reset();
     renderStoreSelector();
@@ -1020,6 +1020,12 @@ function renderInventory() {
   if (stockTableTotalValEl) {
     stockTableTotalValEl.textContent = `ETB ${filteredTotalVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
+  const badgeRestocks = document.getElementById('badge-restocks-count');
+  const badgeDamaged = document.getElementById('badge-damaged-count');
+  const badgeSnapshots = document.getElementById('badge-snapshots-count');
+  if (badgeRestocks) badgeRestocks.textContent = (sd.restocks || []).length;
+  if (badgeDamaged) badgeDamaged.textContent = (sd.damagedGoods || []).length;
+  if (badgeSnapshots) badgeSnapshots.textContent = (sd.monthlySnapshots || []).length;
 
   if (low.length && !query) {
     const alertDiv = document.createElement('div');
@@ -2852,3 +2858,765 @@ if (settleModalForm) {
     openReceiptModal(trip.id, 'settlement');
   });
 }
+
+
+// ==================== INVENTORY ENHANCEMENTS: RESTOCKING, DAMAGED GOODS, MONTHLY SNAPSHOTS ====================
+
+// --- SUBTAB NAVIGATION FOR STOCK ---
+window.switchStockSubtab = function(tab) {
+  const btnCurrent = document.getElementById('btn-stock-subtab-current');
+  const btnRestocks = document.getElementById('btn-stock-subtab-restocks');
+  const btnDamaged = document.getElementById('btn-stock-subtab-damaged');
+  const btnSnapshots = document.getElementById('btn-stock-subtab-snapshots');
+
+  const paneCurrent = document.getElementById('stock-pane-current');
+  const paneRestocks = document.getElementById('stock-pane-restocks');
+  const paneDamaged = document.getElementById('stock-pane-damaged');
+  const paneSnapshots = document.getElementById('stock-pane-snapshots');
+
+  [btnCurrent, btnRestocks, btnDamaged, btnSnapshots].forEach(b => b?.classList.remove('active'));
+  [paneCurrent, paneRestocks, paneDamaged, paneSnapshots].forEach(p => p?.classList.add('d-none'));
+
+  if (tab === 'restocks') {
+    btnRestocks?.classList.add('active');
+    paneRestocks?.classList.remove('d-none');
+    renderRestockLog();
+  } else if (tab === 'damaged') {
+    btnDamaged?.classList.add('active');
+    paneDamaged?.classList.remove('d-none');
+    renderDamagedGoodsLog();
+  } else if (tab === 'snapshots') {
+    btnSnapshots?.classList.add('active');
+    paneSnapshots?.classList.remove('d-none');
+    renderMonthlySnapshots();
+  } else {
+    btnCurrent?.classList.add('active');
+    paneCurrent?.classList.remove('d-none');
+    renderInventory();
+  }
+};
+
+// --- HELPER: CURRENT YEAR-MONTH FORMAT (YYYY-MM) ---
+function getCurrentYearMonth() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+function formatYearMonthDisplay(ym) {
+  if (!ym) return '';
+  const parts = ym.split('-');
+  if (parts.length < 2) return ym;
+  const d = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, 1);
+  return d.toLocaleString('default', { month: 'long', year: 'numeric' });
+}
+
+// --- FACTORY RESTOCKING ---
+window.openRestockModal = function() {
+  const sd = getStoreData();
+  if (!sd) return;
+  sd.restocks = sd.restocks || [];
+  sd.monthlySnapshots = sd.monthlySnapshots || [];
+
+  const modal = document.getElementById('restock-modal');
+  const dateInput = document.getElementById('restock-date');
+  const currentYm = getCurrentYearMonth();
+  const hasSnapshot = sd.monthlySnapshots.some(s => s.month === currentYm);
+
+  if (dateInput) dateInput.value = new Date().toISOString().split('T')[0];
+
+  // Monthly snapshot auto-prompt check
+  const banner = document.getElementById('restock-snapshot-banner');
+  const monthLabel = document.getElementById('restock-current-month-label');
+  const snapshotCheck = document.getElementById('restock-auto-snapshot-check');
+
+  if (monthLabel) monthLabel.textContent = formatYearMonthDisplay(currentYm);
+  if (banner) {
+    if (hasSnapshot) {
+      banner.classList.add('d-none');
+      if (snapshotCheck) snapshotCheck.checked = false;
+    } else {
+      banner.classList.remove('d-none');
+      if (snapshotCheck) snapshotCheck.checked = true;
+    }
+  }
+
+  renderRestockProductsList();
+  calculateRestockTotals();
+  if (modal) modal.classList.remove('d-none');
+};
+
+window.closeRestockModal = function() {
+  const modal = document.getElementById('restock-modal');
+  if (modal) modal.classList.add('d-none');
+};
+
+const btnCloseRestockModal = document.getElementById('btn-close-restock-modal');
+const btnCancelRestock = document.getElementById('btn-cancel-restock');
+if (btnCloseRestockModal) btnCloseRestockModal.addEventListener('click', window.closeRestockModal);
+if (btnCancelRestock) btnCancelRestock.addEventListener('click', window.closeRestockModal);
+
+function renderRestockProductsList() {
+  const sd = getStoreData();
+  const tbody = document.getElementById('restock-products-table-body');
+  const filterInput = document.getElementById('restock-product-filter');
+  if (!sd || !tbody) return;
+
+  const query = (filterInput ? filterInput.value : '').toLowerCase().trim();
+  const filtered = (sd.products || []).filter(p => {
+    if (!query) return true;
+    return p.name.toLowerCase().includes(query) || p.sku.toLowerCase().includes(query);
+  });
+
+  tbody.innerHTML = '';
+  filtered.forEach(p => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>
+        <strong>${p.name}</strong>
+        <div><code>${p.sku}</code> • ETB ${Number(p.price || 0).toFixed(2)}</div>
+      </td>
+      <td class="text-right"><strong id="restock-cur-${p.id}">${p.stock}</strong></td>
+      <td class="text-right">
+        <input type="number" id="restock-qty-${p.id}" class="input-control restock-row-input" min="0" step="1" placeholder="0" data-id="${p.id}" data-cur="${p.stock}" data-price="${p.price || 0}" oninput="handleRestockRowInput('${p.id}')">
+      </td>
+      <td class="text-right text-accent font-bold" id="restock-new-${p.id}">${p.stock}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+window.handleRestockRowInput = function(pid) {
+  const inp = document.getElementById(`restock-qty-${pid}`);
+  const newEl = document.getElementById(`restock-new-${pid}`);
+  if (!inp || !newEl) return;
+
+  const cur = parseInt(inp.dataset.cur) || 0;
+  const arrived = Math.max(0, parseInt(inp.value) || 0);
+  newEl.textContent = cur + arrived;
+  calculateRestockTotals();
+};
+
+function calculateRestockTotals() {
+  const inputs = document.querySelectorAll('.restock-row-input');
+  let totalUnits = 0;
+  let totalValue = 0;
+
+  inputs.forEach(inp => {
+    const qty = parseInt(inp.value) || 0;
+    const price = parseFloat(inp.dataset.price) || 0;
+    if (qty > 0) {
+      totalUnits += qty;
+      totalValue += qty * price;
+    }
+  });
+
+  const unitsEl = document.getElementById('restock-summary-units');
+  const valEl = document.getElementById('restock-summary-val');
+  if (unitsEl) unitsEl.textContent = `${totalUnits.toLocaleString()} Units Arrived`;
+  if (valEl) valEl.textContent = `ETB ${totalValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+const restockProductFilter = document.getElementById('restock-product-filter');
+if (restockProductFilter) {
+  restockProductFilter.addEventListener('input', () => renderRestockProductsList());
+}
+
+const btnRestockClear = document.getElementById('btn-restock-clear');
+if (btnRestockClear) {
+  btnRestockClear.addEventListener('click', () => {
+    const inputs = document.querySelectorAll('.restock-row-input');
+    inputs.forEach(inp => {
+      inp.value = '';
+      const pid = inp.dataset.id;
+      const cur = inp.dataset.cur;
+      const newEl = document.getElementById(`restock-new-${pid}`);
+      if (newEl) newEl.textContent = cur;
+    });
+    calculateRestockTotals();
+  });
+}
+
+// Restock Form Submit
+const restockForm = document.getElementById('restock-form');
+if (restockForm) {
+  restockForm.addEventListener('submit', e => {
+    e.preventDefault();
+    const sd = getStoreData();
+    if (!sd) return;
+    sd.restocks = sd.restocks || [];
+    sd.monthlySnapshots = sd.monthlySnapshots || [];
+
+    const date = document.getElementById('restock-date').value;
+    const invoiceNo = document.getElementById('restock-invoice').value.trim();
+    const supplier = document.getElementById('restock-supplier').value.trim();
+    const note = (document.getElementById('restock-note')?.value || '').trim();
+    const snapshotCheck = document.getElementById('restock-auto-snapshot-check');
+
+    // 1. Check if user opted to snapshot initial stock before restocking
+    if (snapshotCheck && snapshotCheck.checked) {
+      const currentYm = getCurrentYearMonth();
+      if (!sd.monthlySnapshots.some(s => s.month === currentYm)) {
+        recordInitialStockSnapshotInternal(currentYm, date, `Auto-snapshot before factory restock ${invoiceNo}`);
+      }
+    }
+
+    // 2. Gather received products
+    const inputs = document.querySelectorAll('.restock-row-input');
+    const itemsReceived = [];
+    let totalUnits = 0;
+    let totalValue = 0;
+
+    inputs.forEach(inp => {
+      const qty = parseInt(inp.value) || 0;
+      if (qty > 0) {
+        const pid = inp.dataset.id;
+        const prod = sd.products.find(p => p.id === pid);
+        if (prod) {
+          prod.stock += qty;
+          const lineVal = qty * (prod.price || 0);
+          totalUnits += qty;
+          totalValue += lineVal;
+          itemsReceived.push({
+            productId: prod.id,
+            productName: prod.name,
+            sku: prod.sku,
+            quantity: qty,
+            price: prod.price || 0,
+            value: lineVal
+          });
+        }
+      }
+    });
+
+    if (itemsReceived.length === 0) {
+      alert('Please enter arriving quantity for at least one product.');
+      return;
+    }
+
+    const restockRecord = {
+      id: 'rst_' + Date.now(),
+      date,
+      invoiceNo,
+      supplier,
+      note,
+      items: itemsReceived,
+      totalUnits,
+      totalValue,
+      receivedBy: currentUser?.username || 'Staff'
+    };
+
+    sd.restocks.unshift(restockRecord);
+    saveState(true);
+    window.closeRestockModal();
+    renderInventory();
+    renderRestockLog();
+    renderMonthlySnapshots();
+
+    alert(`Factory arrival confirmed! ${totalUnits} units (ETB ${totalValue.toFixed(2)}) successfully added to inventory.`);
+  });
+}
+
+function renderRestockLog() {
+  const sd = getStoreData();
+  const tbody = document.getElementById('restock-table-body');
+  const badge = document.getElementById('badge-restocks-count');
+  const searchInput = document.getElementById('restock-search');
+  if (!sd || !tbody) return;
+  sd.restocks = sd.restocks || [];
+
+  if (badge) badge.textContent = sd.restocks.length;
+
+  const query = (searchInput ? searchInput.value : '').toLowerCase().trim();
+  const filtered = sd.restocks.filter(r => {
+    if (!query) return true;
+    return (r.invoiceNo || '').toLowerCase().includes(query) ||
+           (r.supplier || '').toLowerCase().includes(query) ||
+           (r.date || '').includes(query);
+  });
+
+  tbody.innerHTML = '';
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="7" class="text-center text-secondary" style="padding:28px;">
+      ${query ? 'No matching factory deliveries found.' : 'No factory shipments recorded yet. Click "New Factory Arrival" above.'}
+    </td></tr>`;
+    return;
+  }
+
+  filtered.forEach(r => {
+    const summary = (r.items || []).map(i => `${i.quantity}x ${i.productName}`).join(', ');
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${r.date}</td>
+      <td><strong>${r.invoiceNo}</strong></td>
+      <td>${r.supplier}</td>
+      <td class="text-right"><strong>${(r.totalUnits || 0).toLocaleString()}</strong></td>
+      <td class="text-right text-accent font-bold">ETB ${Number(r.totalValue || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+      <td style="max-width:260px; font-size:0.82rem;" title="${summary}">${summary}</td>
+      <td class="text-center">
+        <button type="button" class="btn btn-glass btn-xs" onclick="viewRestockDetails('${r.id}')" title="View Shipment Manifest">
+          View
+        </button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+const restockSearchInput = document.getElementById('restock-search');
+if (restockSearchInput) {
+  restockSearchInput.addEventListener('input', () => renderRestockLog());
+}
+
+window.viewRestockDetails = function(id) {
+  const sd = getStoreData();
+  if (!sd) return;
+  const record = (sd.restocks || []).find(r => r.id === id);
+  if (!record) return;
+
+  const titleEl = document.getElementById('details-modal-title');
+  const bodyEl = document.getElementById('details-modal-body');
+  if (titleEl) titleEl.textContent = `Factory Delivery Manifest • ${record.invoiceNo}`;
+
+  let itemsHtml = (record.items || []).map(i => `
+    <div class="settle-item-row">
+      <div>
+        <strong>${i.quantity}x ${i.productName}</strong>
+        <div class="text-secondary" style="font-size:0.75rem;"><code>${i.sku}</code> • @ ETB ${Number(i.price).toFixed(2)}</div>
+      </div>
+      <strong class="text-accent">ETB ${Number(i.value).toFixed(2)}</strong>
+    </div>
+  `).join('');
+
+  if (bodyEl) {
+    bodyEl.innerHTML = `
+      <div class="dashed-card" style="padding:14px; margin-bottom:14px;">
+        <div class="flex justify-between align-center" style="margin-bottom:6px;">
+          <span><strong>Factory / Plant:</strong> ${record.supplier}</span>
+          <span class="badge badge-success">Received</span>
+        </div>
+        <div class="flex justify-between align-center" style="margin-bottom:6px;">
+          <span><strong>Arrival Date:</strong> ${record.date}</span>
+          <span><strong>Received By:</strong> ${record.receivedBy || 'Staff'}</span>
+        </div>
+        ${record.note ? `<div style="font-size:0.8rem; color:var(--text-secondary); margin-top:4px;"><strong>Note:</strong> ${record.note}</div>` : ''}
+      </div>
+
+      <div style="font-size:0.8rem; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin-bottom:8px;">Delivered Products:</div>
+      <div style="max-height:220px; overflow-y:auto; margin-bottom:14px;">${itemsHtml}</div>
+
+      <div class="flex justify-between align-center" style="border-top:1px solid var(--border); padding-top:10px;">
+        <strong>Total Units Received:</strong>
+        <strong class="text-accent">${(record.totalUnits || 0).toLocaleString()} Units</strong>
+      </div>
+      <div class="flex justify-between align-center" style="padding-top:4px;">
+        <strong>Total Delivery Valuation:</strong>
+        <strong class="text-accent" style="font-size:1.15rem;">ETB ${Number(record.totalValue || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+      </div>
+    `;
+  }
+
+  const modal = document.getElementById('details-modal');
+  if (modal) modal.classList.remove('d-none');
+};
+
+// --- DAMAGED GOODS RECORDING ---
+window.openDamageModal = function() {
+  const sd = getStoreData();
+  if (!sd) return;
+  const modal = document.getElementById('damage-modal');
+  const dateInput = document.getElementById('damage-date');
+  const select = document.getElementById('damage-product-select');
+  const qtyInput = document.getElementById('damage-quantity');
+  const previewEl = document.getElementById('damage-loss-preview');
+
+  if (dateInput) dateInput.value = new Date().toISOString().split('T')[0];
+  if (qtyInput) qtyInput.value = '';
+  if (previewEl) previewEl.textContent = 'ETB 0.00';
+
+  if (select) {
+    select.innerHTML = '<option value="">-- Choose Damaged Product --</option>';
+    (sd.products || []).forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = `${p.name} (Stock: ${p.stock} • ETB ${p.price.toFixed(2)})`;
+      select.appendChild(opt);
+    });
+  }
+
+  if (modal) modal.classList.remove('d-none');
+};
+
+window.closeDamageModal = function() {
+  const modal = document.getElementById('damage-modal');
+  if (modal) modal.classList.add('d-none');
+};
+
+const btnCloseDamageModal = document.getElementById('btn-close-damage-modal');
+const btnCancelDamage = document.getElementById('btn-cancel-damage');
+if (btnCloseDamageModal) btnCloseDamageModal.addEventListener('click', window.closeDamageModal);
+if (btnCancelDamage) btnCancelDamage.addEventListener('click', window.closeDamageModal);
+
+// Live damage loss calculation
+function updateDamageLossPreview() {
+  const sd = getStoreData();
+  const select = document.getElementById('damage-product-select');
+  const qtyInput = document.getElementById('damage-quantity');
+  const previewEl = document.getElementById('damage-loss-preview');
+  if (!sd || !select || !qtyInput || !previewEl) return;
+
+  const prod = sd.products.find(p => p.id === select.value);
+  const qty = parseInt(qtyInput.value) || 0;
+  if (!prod || qty <= 0) {
+    previewEl.textContent = 'ETB 0.00';
+    return;
+  }
+  const loss = qty * (prod.price || 0);
+  previewEl.textContent = `ETB ${loss.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+const damageProductSelect = document.getElementById('damage-product-select');
+const damageQtyInput = document.getElementById('damage-quantity');
+if (damageProductSelect) damageProductSelect.addEventListener('change', updateDamageLossPreview);
+if (damageQtyInput) damageQtyInput.addEventListener('input', updateDamageLossPreview);
+
+// Damage Form Submit
+const damageForm = document.getElementById('damage-form');
+if (damageForm) {
+  damageForm.addEventListener('submit', e => {
+    e.preventDefault();
+    const sd = getStoreData();
+    if (!sd) return;
+    sd.damagedGoods = sd.damagedGoods || [];
+
+    const date = document.getElementById('damage-date').value;
+    const productId = document.getElementById('damage-product-select').value;
+    const quantity = parseInt(document.getElementById('damage-quantity').value) || 0;
+    const reason = document.getElementById('damage-reason').value;
+    const note = (document.getElementById('damage-note')?.value || '').trim();
+
+    const prod = (sd.products || []).find(p => p.id === productId);
+    if (!prod) {
+      alert('Please select a valid product.');
+      return;
+    }
+
+    if (quantity <= 0) {
+      alert('Please enter a damaged quantity greater than 0.');
+      return;
+    }
+
+    if (quantity > prod.stock) {
+      alert(`Cannot record ${quantity} damaged units. Current stock is only ${prod.stock} units.`);
+      return;
+    }
+
+    // Deduct damaged quantity from active stock
+    prod.stock -= quantity;
+    const lossValue = quantity * (prod.price || 0);
+
+    const damageRecord = {
+      id: 'dmg_' + Date.now(),
+      date,
+      productId: prod.id,
+      productName: prod.name,
+      sku: prod.sku,
+      quantity,
+      unitPrice: prod.price || 0,
+      lossValue,
+      reason,
+      note,
+      reportedBy: currentUser?.username || 'Staff'
+    };
+
+    sd.damagedGoods.unshift(damageRecord);
+    saveState(true);
+    window.closeDamageModal();
+    renderInventory();
+    renderDamagedGoodsLog();
+
+    alert(`Damaged goods recorded! ${quantity} units of ${prod.name} deducted from active stock (Loss: ETB ${lossValue.toFixed(2)}).`);
+  });
+}
+
+function renderDamagedGoodsLog() {
+  const sd = getStoreData();
+  const tbody = document.getElementById('damaged-table-body');
+  const badge = document.getElementById('badge-damaged-count');
+  const searchInput = document.getElementById('damaged-search');
+
+  const totalUnitsEl = document.getElementById('damaged-total-units');
+  const totalLossEl = document.getElementById('damaged-total-loss');
+  const totalIncidentsEl = document.getElementById('damaged-total-incidents');
+
+  if (!sd || !tbody) return;
+  sd.damagedGoods = sd.damagedGoods || [];
+
+  const totalUnits = sd.damagedGoods.reduce((s, d) => s + (d.quantity || 0), 0);
+  const totalLoss = sd.damagedGoods.reduce((s, d) => s + (d.lossValue || 0), 0);
+
+  if (badge) badge.textContent = sd.damagedGoods.length;
+  if (totalUnitsEl) totalUnitsEl.textContent = `${totalUnits.toLocaleString()} Units`;
+  if (totalLossEl) totalLossEl.textContent = `ETB ${totalLoss.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (totalIncidentsEl) totalIncidentsEl.textContent = `${sd.damagedGoods.length}`;
+
+  const query = (searchInput ? searchInput.value : '').toLowerCase().trim();
+  const filtered = sd.damagedGoods.filter(d => {
+    if (!query) return true;
+    return (d.productName || '').toLowerCase().includes(query) ||
+           (d.sku || '').toLowerCase().includes(query) ||
+           (d.reason || '').toLowerCase().includes(query) ||
+           (d.date || '').includes(query);
+  });
+
+  tbody.innerHTML = '';
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" class="text-center text-secondary" style="padding:28px;">
+      ${query ? 'No matching damaged goods found.' : '✓ No warehouse damaged goods recorded.'}
+    </td></tr>`;
+    return;
+  }
+
+  filtered.forEach(d => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${d.date}</td>
+      <td>
+        <strong>${d.productName}</strong>
+        <div><code>${d.sku}</code></div>
+      </td>
+      <td class="text-right font-bold text-danger">${d.quantity}</td>
+      <td class="text-right">ETB ${Number(d.unitPrice || 0).toFixed(2)}</td>
+      <td class="text-right text-danger font-bold">ETB ${Number(d.lossValue || 0).toFixed(2)}</td>
+      <td><span class="badge badge-danger">${d.reason}</span></td>
+      <td>${d.note || '<span class="text-secondary">—</span>'}</td>
+      <td class="text-center keeper-only">
+        <button type="button" class="btn-icon btn-icon-delete" title="Delete record & restore stock" onclick="deleteDamageRecord('${d.id}')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+        </button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+const damagedSearchInput = document.getElementById('damaged-search');
+if (damagedSearchInput) {
+  damagedSearchInput.addEventListener('input', () => renderDamagedGoodsLog());
+}
+
+window.deleteDamageRecord = function(id) {
+  const sd = getStoreData();
+  if (!sd) return;
+  const record = (sd.damagedGoods || []).find(d => d.id === id);
+  if (!record) return;
+
+  if (confirm(`Delete this record and restore ${record.quantity} units of ${record.productName} back to active inventory?`)) {
+    const prod = (sd.products || []).find(p => p.id === record.productId);
+    if (prod) prod.stock += record.quantity;
+    sd.damagedGoods = sd.damagedGoods.filter(d => d.id !== id);
+    saveState();
+    renderInventory();
+    renderDamagedGoodsLog();
+  }
+};
+
+// --- MONTHLY INITIAL STOCK SNAPSHOTS ---
+function recordInitialStockSnapshotInternal(month, date, note) {
+  const sd = getStoreData();
+  if (!sd) return null;
+  sd.monthlySnapshots = sd.monthlySnapshots || [];
+
+  const items = (sd.products || []).map(p => ({
+    productId: p.id,
+    productName: p.name,
+    sku: p.sku,
+    stock: p.stock,
+    price: p.price || 0,
+    value: (p.stock || 0) * (p.price || 0)
+  }));
+
+  const totalUnits = items.reduce((s, i) => s + i.stock, 0);
+  const totalValuation = items.reduce((s, i) => s + i.value, 0);
+
+  const snapshot = {
+    id: 'snp_' + Date.now(),
+    month,
+    date: date || new Date().toISOString().split('T')[0],
+    note: note || `Initial stock left from previous month for ${formatYearMonthDisplay(month)}`,
+    items,
+    totalUnits,
+    totalValuation,
+    recordedBy: currentUser?.username || 'Staff'
+  };
+
+  // Replace existing snapshot for this month if already present, or unshift
+  const existingIdx = sd.monthlySnapshots.findIndex(s => s.month === month);
+  if (existingIdx !== -1) {
+    sd.monthlySnapshots[existingIdx] = snapshot;
+  } else {
+    sd.monthlySnapshots.unshift(snapshot);
+  }
+
+  return snapshot;
+}
+
+window.openSnapshotModal = function() {
+  const sd = getStoreData();
+  if (!sd) return;
+  const modal = document.getElementById('snapshot-modal');
+  const monthInput = document.getElementById('snapshot-month-input');
+  const dateInput = document.getElementById('snapshot-date-input');
+  const noteInput = document.getElementById('snapshot-note-input');
+
+  const prodsEl = document.getElementById('snapshot-preview-prods');
+  const unitsEl = document.getElementById('snapshot-preview-units');
+  const valEl = document.getElementById('snapshot-preview-valuation');
+
+  const currentYm = getCurrentYearMonth();
+  if (monthInput) monthInput.value = currentYm;
+  if (dateInput) dateInput.value = new Date().toISOString().split('T')[0];
+  if (noteInput) noteInput.value = `Initial stock left from previous month for ${formatYearMonthDisplay(currentYm)}`;
+
+  const prods = sd.products || [];
+  const totalUnits = prods.reduce((s, p) => s + (p.stock || 0), 0);
+  const totalValuation = prods.reduce((s, p) => s + ((p.stock || 0) * (p.price || 0)), 0);
+
+  if (prodsEl) prodsEl.textContent = `${prods.length} Products`;
+  if (unitsEl) unitsEl.textContent = `${totalUnits.toLocaleString()} Units`;
+  if (valEl) valEl.textContent = `ETB ${totalValuation.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  if (modal) modal.classList.remove('d-none');
+};
+
+window.closeSnapshotModal = function() {
+  const modal = document.getElementById('snapshot-modal');
+  if (modal) modal.classList.add('d-none');
+};
+
+const btnCloseSnapshotModal = document.getElementById('btn-close-snapshot-modal');
+const btnCancelSnapshot = document.getElementById('btn-cancel-snapshot');
+if (btnCloseSnapshotModal) btnCloseSnapshotModal.addEventListener('click', window.closeSnapshotModal);
+if (btnCancelSnapshot) btnCancelSnapshot.addEventListener('click', window.closeSnapshotModal);
+
+// Snapshot Form Submit
+const snapshotForm = document.getElementById('snapshot-form');
+if (snapshotForm) {
+  snapshotForm.addEventListener('submit', e => {
+    e.preventDefault();
+    const sd = getStoreData();
+    if (!sd) return;
+
+    const month = document.getElementById('snapshot-month-input').value;
+    const date = document.getElementById('snapshot-date-input').value;
+    const note = document.getElementById('snapshot-note-input').value.trim();
+
+    if (!month) {
+      alert('Please select an operating month.');
+      return;
+    }
+
+    const snap = recordInitialStockSnapshotInternal(month, date, note);
+    saveState(true);
+    window.closeSnapshotModal();
+    renderMonthlySnapshots();
+
+    alert(`Initial stock left from previous month for ${formatYearMonthDisplay(month)} recorded successfully! Total: ${snap.totalUnits} units (ETB ${snap.totalValuation.toFixed(2)}).`);
+  });
+}
+
+function renderMonthlySnapshots() {
+  const sd = getStoreData();
+  const tbody = document.getElementById('snapshots-table-body');
+  const badge = document.getElementById('badge-snapshots-count');
+  if (!sd || !tbody) return;
+  sd.monthlySnapshots = sd.monthlySnapshots || [];
+
+  if (badge) badge.textContent = sd.monthlySnapshots.length;
+
+  tbody.innerHTML = '';
+  if (sd.monthlySnapshots.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center text-secondary" style="padding:28px;">
+      No monthly snapshots recorded yet. Capture previous month's remaining stock before restocking!
+    </td></tr>`;
+    return;
+  }
+
+  sd.monthlySnapshots.forEach(s => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><strong>${formatYearMonthDisplay(s.month)}</strong> <code>(${s.month})</code></td>
+      <td>${s.date}</td>
+      <td class="text-right"><strong>${(s.totalUnits || 0).toLocaleString()}</strong></td>
+      <td class="text-right text-accent font-bold">ETB ${Number(s.totalValuation || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+      <td>${s.recordedBy || 'Staff'}</td>
+      <td class="text-center">
+        <button type="button" class="btn btn-glass btn-xs" onclick="viewSnapshotDetails('${s.id}')" title="View Initial Stock Breakdown">
+          View Breakdown
+        </button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+window.viewSnapshotDetails = function(id) {
+  const sd = getStoreData();
+  if (!sd) return;
+  const snapshot = (sd.monthlySnapshots || []).find(s => s.id === id);
+  if (!snapshot) return;
+
+  const titleEl = document.getElementById('details-modal-title');
+  const bodyEl = document.getElementById('details-modal-body');
+  if (titleEl) titleEl.textContent = `Initial Stock Baseline • ${formatYearMonthDisplay(snapshot.month)}`;
+
+  let itemsHtml = (snapshot.items || []).map(i => `
+    <div class="settle-item-row">
+      <div>
+        <strong>${i.productName}</strong>
+        <div class="text-secondary" style="font-size:0.75rem;"><code>${i.sku}</code> • @ ETB ${Number(i.price).toFixed(2)}</div>
+      </div>
+      <div class="text-right">
+        <div><strong>${i.stock} units</strong></div>
+        <div class="text-accent" style="font-size:0.8rem;">ETB ${Number(i.value).toFixed(2)}</div>
+      </div>
+    </div>
+  `).join('');
+
+  if (bodyEl) {
+    bodyEl.innerHTML = `
+      <div class="dashed-card" style="padding:14px; margin-bottom:14px;">
+        <div class="flex justify-between align-center" style="margin-bottom:6px;">
+          <span><strong>Period:</strong> ${formatYearMonthDisplay(snapshot.month)}</span>
+          <span class="badge badge-success">Baseline Locked</span>
+        </div>
+        <div class="flex justify-between align-center" style="margin-bottom:6px;">
+          <span><strong>Recorded Date:</strong> ${snapshot.date}</span>
+          <span><strong>Recorded By:</strong> ${snapshot.recordedBy || 'Staff'}</span>
+        </div>
+        ${snapshot.note ? `<div style="font-size:0.8rem; color:var(--text-secondary); margin-top:4px;"><strong>Note:</strong> ${snapshot.note}</div>` : ''}
+      </div>
+
+      <div style="font-size:0.8rem; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin-bottom:8px;">Initial Stock by Product:</div>
+      <div style="max-height:240px; overflow-y:auto; margin-bottom:14px;">${itemsHtml}</div>
+
+      <div class="flex justify-between align-center" style="border-top:1px solid var(--border); padding-top:10px;">
+        <strong>Total Starting Units:</strong>
+        <strong class="text-accent">${(snapshot.totalUnits || 0).toLocaleString()} Units</strong>
+      </div>
+      <div class="flex justify-between align-center" style="padding-top:4px;">
+        <strong>Total Initial Valuation:</strong>
+        <strong class="text-accent" style="font-size:1.15rem;">ETB ${Number(snapshot.totalValuation || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+      </div>
+    `;
+  }
+
+  const modal = document.getElementById('details-modal');
+  if (modal) modal.classList.remove('d-none');
+};
+
+const btnCloseDetailsModal = document.getElementById('btn-close-details-modal');
+const btnCloseDetailsModalBottom = document.getElementById('btn-close-details-modal-bottom');
+if (btnCloseDetailsModal) btnCloseDetailsModal.addEventListener('click', () => document.getElementById('details-modal')?.classList.add('d-none'));
+if (btnCloseDetailsModalBottom) btnCloseDetailsModalBottom.addEventListener('click', () => document.getElementById('details-modal')?.classList.add('d-none'));
