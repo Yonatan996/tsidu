@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Tsidu Inventory – Stock Management</title>
   <meta name="description" content="Tsidu Store Inventory: stock, dispatch, returns & payment tracking with Google Sheets storage.">
-  <link rel="stylesheet" href="style.css?v=2.7">
+  <link rel="stylesheet" href="style.css?v=2.8">
 </head>
 <body>
 
@@ -772,59 +772,314 @@
 
       <!-- TAB: ADMIN -->
       <div id="tab-admin" class="tab-pane fade-in d-none">
-        <div class="dashboard-grid two-col">
-          <div>
-            <div class="card">
-              <h2 class="card-title">Manage Stores</h2>
-              <form id="store-form">
-                <div class="form-group">
-                  <label>Store Name</label>
-                  <input type="text" id="new-store-name" class="input-control" required placeholder="e.g. Hawassa Branch">
-                </div>
-                <button type="submit" class="btn btn-primary btn-block">Add Store</button>
-              </form>
-              <div class="table-responsive" style="margin-top:20px">
-                <table>
-                  <thead><tr><th>Store ID</th><th>Name</th></tr></thead>
-                  <tbody id="stores-table-body"></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-          <div>
-            <div class="card">
-              <h2 class="card-title">Manage Staff Accounts</h2>
-              <form id="user-form">
-                <div class="form-group"><label>Username</label><input type="text" id="new-user-name" class="input-control" required placeholder="e.g. accountant_burrayu"></div>
-                <div class="form-group">
-                  <label for="new-user-pass">Password</label>
-                  <div class="password-wrapper">
-                    <input type="password" id="new-user-pass" class="input-control" required placeholder="Min 4 characters">
-                    <button type="button" class="btn-toggle-password" title="Show/Hide Password" tabindex="-1">
-                      <svg class="eye-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                      <svg class="eye-closed d-none" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-                    </button>
-                  </div>
-                </div>
-                <div class="form-group">
-                  <label for="new-user-role">Role</label>
-                  <select id="new-user-role" class="input-control" required>
-                    <option value="storekeeper">Storekeeper (Stock, Sales Persons, Dispatch & Returns)</option>
-                    <option value="accountant">Accountant (Payment Collection, Settlements & Ledgers)</option>
-                  </select>
-                </div>
-                <div class="form-group"><label>Assign to Store</label><select id="new-user-store" class="input-control" required></select></div>
-                <button type="submit" class="btn btn-primary btn-block">Add Staff Account</button>
-              </form>
-              <div class="table-responsive" style="margin-top:20px">
-                <table>
-                  <thead><tr><th>Username</th><th>Role</th><th>Store</th><th class="text-center">Action</th></tr></thead>
-                  <tbody id="users-table-body"></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
+        <div class="sub-tabs-bar">
+          <button type="button" class="sub-tab-btn active" id="btn-admin-subtab-daily" onclick="switchAdminSubtab('daily')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            Daily Sales Dashboard
+          </button>
+          <button type="button" class="sub-tab-btn" id="btn-admin-subtab-monthly" onclick="switchAdminSubtab('monthly')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            Monthly Report
+          </button>
+          <button type="button" class="sub-tab-btn" id="btn-admin-subtab-manage" onclick="switchAdminSubtab('manage')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            Stores &amp; Staff
+          </button>
         </div>
+
+        <!-- ADMIN SUBTAB 1: DAILY SALES DASHBOARD -->
+        <div id="admin-pane-daily">
+          <div class="card" style="margin-bottom:20px; padding:16px 20px;">
+            <div class="flex justify-between align-center flex-wrap gap-2">
+              <div>
+                <h2 class="card-title" style="margin-bottom:2px">Daily Sales Breakdown</h2>
+                <span class="text-secondary" style="font-size:0.8rem">Who sold what — summary by sales person and detailed line items</span>
+              </div>
+              <div class="flex gap-2 align-center flex-wrap">
+                <input type="date" id="admin-daily-date" class="input-control input-sm" style="width:auto;">
+                <select id="admin-daily-store" class="input-control input-sm" style="width:auto;">
+                  <option value="all">All Stores</option>
+                </select>
+                <button type="button" class="btn btn-glass btn-sm" onclick="exportAdminDailyCSV()">Export CSV</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="metrics-row" style="margin-bottom:20px;">
+            <div class="metric-card accent">
+              <span class="metric-label">Daily Sales Revenue</span>
+              <span class="metric-value" id="admin-daily-revenue">ETB 0.00</span>
+            </div>
+            <div class="metric-card success">
+              <span class="metric-label">Total Units Sold</span>
+              <span class="metric-value" id="admin-daily-units">0</span>
+            </div>
+            <div class="metric-card info">
+              <span class="metric-label">Active Sales Persons</span>
+              <span class="metric-value" id="admin-daily-sellers">0</span>
+            </div>
+            <div class="metric-card danger">
+              <span class="metric-label">Daily Damaged / Loss</span>
+              <span class="metric-value" id="admin-daily-damage">ETB 0.00</span>
+            </div>
+          </div>
+
+          <!-- Daily Summary by Sales Person -->
+          <div class="card" style="margin-bottom:20px;">
+            <div class="flex justify-between align-center flex-wrap gap-2" style="margin-bottom:14px;">
+              <h2 class="card-title" style="margin-bottom:0">Daily Sales Summary (By Sales Person)</h2>
+              <span class="text-secondary" style="font-size:0.8rem" id="admin-daily-summary-subtitle"></span>
+            </div>
+            <div class="table-responsive">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Store</th>
+                    <th>Sales Person</th>
+                    <th class="text-center">Routes</th>
+                    <th class="text-right">Dispatched</th>
+                    <th class="text-right">Sold</th>
+                    <th class="text-right">Returned</th>
+                    <th class="text-right">Damaged</th>
+                    <th class="text-right">Sales Revenue (ETB)</th>
+                    <th class="text-right">Paid (ETB)</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-daily-summary-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Daily Detail: Who Sold What -->
+          <div class="card">
+            <div class="flex justify-between align-center flex-wrap gap-2" style="margin-bottom:14px;">
+              <h2 class="card-title" style="margin-bottom:0">Daily Sales Detail (Who Sold What)</h2>
+              <input type="search" id="admin-daily-search" class="input-control input-sm search-glass" style="max-width:240px;" placeholder="Filter seller or product...">
+            </div>
+            <div class="table-responsive">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Store</th>
+                    <th>Sales Person</th>
+                    <th>Product</th>
+                    <th class="text-right">Dispatched</th>
+                    <th class="text-right">Sold</th>
+                    <th class="text-right">Returned</th>
+                    <th class="text-right">Damaged</th>
+                    <th class="text-right">Unit Price</th>
+                    <th class="text-right">Total Sales (ETB)</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-daily-detail-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div><!-- /admin-pane-daily -->
+
+        <!-- ADMIN SUBTAB 2: MONTHLY REPORT -->
+        <div id="admin-pane-monthly" class="d-none">
+          <div class="card" style="margin-bottom:20px; padding:16px 20px;">
+            <div class="flex justify-between align-center flex-wrap gap-2">
+              <div>
+                <h2 class="card-title" style="margin-bottom:2px">Monthly Inventory &amp; Sales Report</h2>
+                <span class="text-secondary" style="font-size:0.8rem">Initial stock, factory restocks, damaged goods, who sold what, and remaining stock</span>
+              </div>
+              <div class="flex gap-2 align-center flex-wrap">
+                <input type="month" id="admin-report-month" class="input-control input-sm" style="width:auto;">
+                <select id="admin-report-store" class="input-control input-sm" style="width:auto;"></select>
+                <button type="button" class="btn btn-primary btn-sm" onclick="renderAdminMonthlyReport()">Generate Report</button>
+                <button type="button" class="btn btn-glass btn-sm" onclick="exportAdminMonthlyCSV()">Export CSV</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="admin-monthly-snapshot-notice" class="alert alert-warning d-none" style="margin-bottom:16px;"></div>
+
+          <div class="metrics-row" style="margin-bottom:20px;">
+            <div class="metric-card info">
+              <span class="metric-label">Initial Stock (Opening)</span>
+              <span class="metric-value" id="mr-initial-units">0</span>
+              <span class="text-secondary" id="mr-initial-val" style="font-size:0.78rem; margin-top:4px;">ETB 0.00</span>
+            </div>
+            <div class="metric-card success">
+              <span class="metric-label">Restocked (Factory)</span>
+              <span class="metric-value" id="mr-restock-units">0</span>
+              <span class="text-secondary" id="mr-restock-val" style="font-size:0.78rem; margin-top:4px;">ETB 0.00</span>
+            </div>
+            <div class="metric-card danger">
+              <span class="metric-label">Damaged Goods</span>
+              <span class="metric-value" id="mr-damaged-units">0</span>
+              <span class="text-secondary" id="mr-damaged-val" style="font-size:0.78rem; margin-top:4px;">ETB 0.00</span>
+            </div>
+            <div class="metric-card accent">
+              <span class="metric-label">Total Sold</span>
+              <span class="metric-value" id="mr-sold-units">0</span>
+              <span class="text-secondary" id="mr-sold-val" style="font-size:0.78rem; margin-top:4px;">ETB 0.00</span>
+            </div>
+            <div class="metric-card warning">
+              <span class="metric-label">Left Stock (Remaining)</span>
+              <span class="metric-value" id="mr-left-units">0</span>
+              <span class="text-secondary" id="mr-left-val" style="font-size:0.78rem; margin-top:4px;">ETB 0.00</span>
+            </div>
+          </div>
+
+          <!-- A. Monthly Stock Movement Reconciliation -->
+          <div class="card" style="margin-bottom:20px;">
+            <div class="flex justify-between align-center flex-wrap gap-2" style="margin-bottom:14px;">
+              <h2 class="card-title" style="margin-bottom:0">Product Stock Movement Summary</h2>
+              <input type="search" id="mr-product-search" class="input-control input-sm search-glass" style="max-width:220px;" placeholder="Filter product...">
+            </div>
+            <div class="table-responsive">
+              <table>
+                <thead>
+                  <tr>
+                    <th>SKU</th>
+                    <th>Product Name</th>
+                    <th class="text-right">Initial Stock</th>
+                    <th class="text-right">Restocked (+)</th>
+                    <th class="text-right">Sold (-)</th>
+                    <th class="text-right">Damaged (-)</th>
+                    <th class="text-right">Left Stock</th>
+                    <th class="text-right">Left Value (ETB)</th>
+                  </tr>
+                </thead>
+                <tbody id="mr-movement-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- B. Who Sold What (Monthly) -->
+          <div class="dashboard-grid two-col" style="margin-bottom:20px;">
+            <div class="card">
+              <h2 class="card-title">Monthly Sales by Sales Person</h2>
+              <div class="table-responsive">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Sales Person</th>
+                      <th class="text-center">Routes</th>
+                      <th class="text-right">Units Sold</th>
+                      <th class="text-right">Revenue (ETB)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="mr-sellers-summary-body"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <h2 class="card-title">Who Sold What (Monthly Product Detail)</h2>
+              <div class="table-responsive" style="max-height:360px; overflow-y:auto;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Sales Person</th>
+                      <th>Product</th>
+                      <th class="text-right">Qty Sold</th>
+                      <th class="text-right">Revenue (ETB)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="mr-sellers-detail-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- C. Factory Restocks & D. Damaged Goods in Month -->
+          <div class="dashboard-grid two-col">
+            <div class="card">
+              <h2 class="card-title">Factory Restocks in Month</h2>
+              <div class="table-responsive" style="max-height:320px; overflow-y:auto;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Invoice #</th>
+                      <th>Supplier</th>
+                      <th class="text-right">Units</th>
+                      <th class="text-right">Value (ETB)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="mr-restocks-body"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <h2 class="card-title">Damaged Goods in Month</h2>
+              <div class="table-responsive" style="max-height:320px; overflow-y:auto;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Source</th>
+                      <th>Product</th>
+                      <th class="text-right">Qty</th>
+                      <th class="text-right">Loss (ETB)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="mr-damaged-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div><!-- /admin-pane-monthly -->
+
+        <!-- ADMIN SUBTAB 3: STORES & STAFF -->
+        <div id="admin-pane-manage" class="d-none">
+          <div class="dashboard-grid two-col">
+            <div>
+              <div class="card">
+                <h2 class="card-title">Manage Stores</h2>
+                <form id="store-form">
+                  <div class="form-group">
+                    <label>Store Name</label>
+                    <input type="text" id="new-store-name" class="input-control" required placeholder="e.g. Hawassa Branch">
+                  </div>
+                  <button type="submit" class="btn btn-primary btn-block">Add Store</button>
+                </form>
+                <div class="table-responsive" style="margin-top:20px">
+                  <table>
+                    <thead><tr><th>Store ID</th><th>Name</th></tr></thead>
+                    <tbody id="stores-table-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div class="card">
+                <h2 class="card-title">Manage Staff Accounts</h2>
+                <form id="user-form">
+                  <div class="form-group"><label>Username</label><input type="text" id="new-user-name" class="input-control" required placeholder="e.g. accountant_burrayu"></div>
+                  <div class="form-group">
+                    <label for="new-user-pass">Password</label>
+                    <div class="password-wrapper">
+                      <input type="password" id="new-user-pass" class="input-control" required placeholder="Min 4 characters">
+                      <button type="button" class="btn-toggle-password" title="Show/Hide Password" tabindex="-1">
+                        <svg class="eye-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                        <svg class="eye-closed d-none" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="form-group">
+                    <label for="new-user-role">Role</label>
+                    <select id="new-user-role" class="input-control" required>
+                      <option value="storekeeper">Storekeeper (Stock, Sales Persons, Dispatch &amp; Returns)</option>
+                      <option value="accountant">Accountant (Payment Collection, Settlements &amp; Ledgers)</option>
+                    </select>
+                  </div>
+                  <div class="form-group"><label>Assign to Store</label><select id="new-user-store" class="input-control" required></select></div>
+                  <button type="submit" class="btn btn-primary btn-block">Add Staff Account</button>
+                </form>
+                <div class="table-responsive" style="margin-top:20px">
+                  <table>
+                    <thead><tr><th>Username</th><th>Role</th><th>Store</th><th class="text-center">Action</th></tr></thead>
+                    <tbody id="users-table-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div><!-- /admin-pane-manage -->
       </div>
 
     </div><!-- /tab-contents -->
@@ -1348,6 +1603,6 @@
   </div>
 </div>
 
-<script src="app.js?v=2.7"></script>
+<script src="app.js?v=2.8"></script>
 </body>
 </html>

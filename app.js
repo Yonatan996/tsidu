@@ -885,6 +885,10 @@ function renderAdmin() {
     opt.textContent = s.name;
     newUserStore.appendChild(opt);
   });
+
+  initAdminDashboardControls();
+  renderAdminDailySales();
+  renderAdminMonthlyReport();
 }
 
 if (storeForm) {
@@ -3620,3 +3624,627 @@ const btnCloseDetailsModal = document.getElementById('btn-close-details-modal');
 const btnCloseDetailsModalBottom = document.getElementById('btn-close-details-modal-bottom');
 if (btnCloseDetailsModal) btnCloseDetailsModal.addEventListener('click', () => document.getElementById('details-modal')?.classList.add('d-none'));
 if (btnCloseDetailsModalBottom) btnCloseDetailsModalBottom.addEventListener('click', () => document.getElementById('details-modal')?.classList.add('d-none'));
+
+
+// ==================== ADMIN DASHBOARD: DAILY SALES & MONTHLY REPORT ====================
+
+window.switchAdminSubtab = function(tab) {
+  const btnDaily = document.getElementById('btn-admin-subtab-daily');
+  const btnMonthly = document.getElementById('btn-admin-subtab-monthly');
+  const btnManage = document.getElementById('btn-admin-subtab-manage');
+
+  const paneDaily = document.getElementById('admin-pane-daily');
+  const paneMonthly = document.getElementById('admin-pane-monthly');
+  const paneManage = document.getElementById('admin-pane-manage');
+
+  [btnDaily, btnMonthly, btnManage].forEach(b => b?.classList.remove('active'));
+  [paneDaily, paneMonthly, paneManage].forEach(p => p?.classList.add('d-none'));
+
+  if (tab === 'monthly') {
+    btnMonthly?.classList.add('active');
+    paneMonthly?.classList.remove('d-none');
+    renderAdminMonthlyReport();
+  } else if (tab === 'manage') {
+    btnManage?.classList.add('active');
+    paneManage?.classList.remove('d-none');
+  } else {
+    btnDaily?.classList.add('active');
+    paneDaily?.classList.remove('d-none');
+    renderAdminDailySales();
+  }
+};
+
+let adminControlsInitialized = false;
+function initAdminDashboardControls() {
+  const dailyDateEl = document.getElementById('admin-daily-date');
+  const dailyStoreEl = document.getElementById('admin-daily-store');
+  const dailySearchEl = document.getElementById('admin-daily-search');
+
+  const reportMonthEl = document.getElementById('admin-report-month');
+  const reportStoreEl = document.getElementById('admin-report-store');
+  const mrProdSearchEl = document.getElementById('mr-product-search');
+
+  const today = new Date().toISOString().split('T')[0];
+  const currentYm = getCurrentYearMonth();
+
+  if (dailyDateEl && !dailyDateEl.value) dailyDateEl.value = today;
+  if (reportMonthEl && !reportMonthEl.value) reportMonthEl.value = currentYm;
+
+  // Populate store dropdowns preserving selection
+  if (dailyStoreEl) {
+    const prevDailyStore = dailyStoreEl.value || 'all';
+    dailyStoreEl.innerHTML = '<option value="all">All Stores</option>';
+    (state.stores || []).forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.name;
+      dailyStoreEl.appendChild(opt);
+    });
+    dailyStoreEl.value = [...dailyStoreEl.options].some(o => o.value === prevDailyStore) ? prevDailyStore : 'all';
+  }
+
+  if (reportStoreEl) {
+    const prevRepStore = reportStoreEl.value || currentStoreId || 'all';
+    reportStoreEl.innerHTML = '<option value="all">All Stores</option>';
+    (state.stores || []).forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.name;
+      reportStoreEl.appendChild(opt);
+    });
+    reportStoreEl.value = [...reportStoreEl.options].some(o => o.value === prevRepStore) ? prevRepStore : 'all';
+  }
+
+  if (!adminControlsInitialized) {
+    adminControlsInitialized = true;
+    dailyDateEl?.addEventListener('change', () => renderAdminDailySales());
+    dailyStoreEl?.addEventListener('change', () => renderAdminDailySales());
+    dailySearchEl?.addEventListener('input', () => renderAdminDailySales());
+
+    reportMonthEl?.addEventListener('change', () => renderAdminMonthlyReport());
+    reportStoreEl?.addEventListener('change', () => renderAdminMonthlyReport());
+    mrProdSearchEl?.addEventListener('input', () => renderAdminMonthlyReport());
+  }
+}
+
+function getTargetStores(storeFilter) {
+  const stores = state.stores || [];
+  if (!storeFilter || storeFilter === 'all') return stores;
+  return stores.filter(s => s.id === storeFilter);
+}
+
+// --- DAILY SALES DASHBOARD ---
+window.renderAdminDailySales = function() {
+  if (currentUser?.role !== 'owner') return;
+  const dateEl = document.getElementById('admin-daily-date');
+  const storeEl = document.getElementById('admin-daily-store');
+  const searchEl = document.getElementById('admin-daily-search');
+  const summaryBody = document.getElementById('admin-daily-summary-body');
+  const detailBody = document.getElementById('admin-daily-detail-body');
+  const subtitleEl = document.getElementById('admin-daily-summary-subtitle');
+
+  if (!summaryBody || !detailBody) return;
+
+  const targetDate = dateEl?.value || new Date().toISOString().split('T')[0];
+  const storeFilter = storeEl?.value || 'all';
+  const query = (searchEl?.value || '').toLowerCase().trim();
+  const stores = getTargetStores(storeFilter);
+
+  if (subtitleEl) subtitleEl.textContent = `Date: ${targetDate}`;
+
+  let totalRevenue = 0;
+  let totalUnitsSold = 0;
+  let totalDamageLoss = 0;
+
+  const summaryMap = {}; // key: storeId::sellerName
+  const detailRows = [];
+
+  stores.forEach(store => {
+    const sd = (state.storeData && state.storeData[store.id]) || { products: [], trips: [], payments: [], damagedGoods: [] };
+
+    // Warehouse damage on targetDate
+    (sd.damagedGoods || []).forEach(d => {
+      if (d.date === targetDate) {
+        totalDamageLoss += Number(d.lossValue) || 0;
+      }
+    });
+
+    (sd.trips || []).forEach(t => {
+      if (t.date !== targetDate) return;
+      const seller = (t.salesPersonName || t.driverName || 'Sales Person').trim();
+      const sKey = `${store.id}::${seller}`;
+      if (!summaryMap[sKey]) {
+        summaryMap[sKey] = {
+          storeName: store.name,
+          seller,
+          routes: 0,
+          dispatched: 0,
+          sold: 0,
+          returned: 0,
+          damaged: 0,
+          revenue: 0,
+          paid: 0
+        };
+      }
+      summaryMap[sKey].routes += 1;
+
+      const tripPaid = (sd.payments || [])
+        .filter(p => p.tripId === t.id || (p.note && p.note.includes(t.id)))
+        .reduce((sum, p) => sum + (p.type === 'credit' ? 0 : (Number(p.amount) || 0)), 0);
+      summaryMap[sKey].paid += tripPaid;
+
+      (t.dispatchData || []).forEach(d => {
+        const dispQty = Number(d.quantity) || 0;
+        const unitPrice = Number(d.price) || 0;
+        let soldQty = 0;
+        let retQty = 0;
+        let dmgQty = 0;
+
+        if (t.status === 'completed') {
+          const r = (t.returnData || []).find(x => x.productId === d.productId) || { sold: 0, returned: 0, damaged: 0 };
+          soldQty = Number(r.sold) || 0;
+          retQty = Number(r.returned) || 0;
+          dmgQty = Number(r.damaged) || 0;
+        }
+
+        const lineRev = soldQty * unitPrice;
+        const lineDmgLoss = dmgQty * unitPrice;
+
+        summaryMap[sKey].dispatched += dispQty;
+        summaryMap[sKey].sold += soldQty;
+        summaryMap[sKey].returned += retQty;
+        summaryMap[sKey].damaged += dmgQty;
+        summaryMap[sKey].revenue += lineRev;
+
+        totalRevenue += lineRev;
+        totalUnitsSold += soldQty;
+        totalDamageLoss += lineDmgLoss;
+
+        detailRows.push({
+          storeName: store.name,
+          seller,
+          productName: d.productName || d.productId,
+          status: t.status,
+          dispatched: dispQty,
+          sold: soldQty,
+          returned: retQty,
+          damaged: dmgQty,
+          unitPrice,
+          revenue: lineRev
+        });
+      });
+    });
+  });
+
+  const summaryList = Object.values(summaryMap).sort((a, b) => b.revenue - a.revenue);
+
+  const revEl = document.getElementById('admin-daily-revenue');
+  const unitsEl = document.getElementById('admin-daily-units');
+  const sellersEl = document.getElementById('admin-daily-sellers');
+  const dmgEl = document.getElementById('admin-daily-damage');
+
+  if (revEl) revEl.textContent = `ETB ${totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (unitsEl) unitsEl.textContent = totalUnitsSold.toLocaleString();
+  if (sellersEl) sellersEl.textContent = summaryList.length;
+  if (dmgEl) dmgEl.textContent = `ETB ${totalDamageLoss.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  // Render Summary Table
+  summaryBody.innerHTML = '';
+  if (summaryList.length === 0) {
+    summaryBody.innerHTML = `<tr><td colspan="9" class="text-center text-secondary" style="padding:24px;">No sales or dispatches recorded for ${targetDate}.</td></tr>`;
+  } else {
+    summaryList.forEach(s => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><span class="badge badge-primary">${s.storeName}</span></td>
+        <td><strong>${s.seller}</strong></td>
+        <td class="text-center">${s.routes}</td>
+        <td class="text-right">${s.dispatched}</td>
+        <td class="text-right font-bold text-accent">${s.sold}</td>
+        <td class="text-right text-secondary">${s.returned}</td>
+        <td class="text-right ${s.damaged > 0 ? 'text-danger font-bold' : 'text-secondary'}">${s.damaged}</td>
+        <td class="text-right font-bold">ETB ${s.revenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        <td class="text-right text-accent">ETB ${s.paid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+      `;
+      summaryBody.appendChild(tr);
+    });
+  }
+
+  // Render Detail Table ("Who Sold What")
+  const filteredDetails = detailRows.filter(row => {
+    if (!query) return true;
+    return row.seller.toLowerCase().includes(query) ||
+           row.productName.toLowerCase().includes(query) ||
+           row.storeName.toLowerCase().includes(query);
+  });
+
+  detailBody.innerHTML = '';
+  if (filteredDetails.length === 0) {
+    detailBody.innerHTML = `<tr><td colspan="9" class="text-center text-secondary" style="padding:24px;">${query ? 'No matching sales lines found.' : 'No item sales details for this date.'}</td></tr>`;
+  } else {
+    filteredDetails.forEach(r => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><span class="badge badge-primary">${r.storeName}</span></td>
+        <td><strong>${r.seller}</strong></td>
+        <td>${r.productName} ${r.status === 'active' ? '<span class="badge badge-warning" style="margin-left:4px;">On Road</span>' : ''}</td>
+        <td class="text-right">${r.dispatched}</td>
+        <td class="text-right font-bold text-accent">${r.sold}</td>
+        <td class="text-right text-secondary">${r.returned}</td>
+        <td class="text-right ${r.damaged > 0 ? 'text-danger font-bold' : 'text-secondary'}">${r.damaged}</td>
+        <td class="text-right">ETB ${r.unitPrice.toFixed(2)}</td>
+        <td class="text-right font-bold">ETB ${r.revenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+      `;
+      detailBody.appendChild(tr);
+    });
+  }
+};
+
+window.exportAdminDailyCSV = function() {
+  const targetDate = document.getElementById('admin-daily-date')?.value || new Date().toISOString().split('T')[0];
+  const storeFilter = document.getElementById('admin-daily-store')?.value || 'all';
+  const stores = getTargetStores(storeFilter);
+
+  const header = ['Date', 'Store', 'Sales Person', 'Product', 'Dispatched', 'Sold', 'Returned', 'Damaged', 'Unit Price (ETB)', 'Total Sales (ETB)'];
+  const rows = [];
+
+  stores.forEach(store => {
+    const sd = (state.storeData && state.storeData[store.id]) || { trips: [] };
+    (sd.trips || []).forEach(t => {
+      if (t.date !== targetDate) return;
+      const seller = (t.salesPersonName || t.driverName || 'Sales Person').trim();
+      (t.dispatchData || []).forEach(d => {
+        const r = t.status === 'completed'
+          ? ((t.returnData || []).find(x => x.productId === d.productId) || { sold: 0, returned: 0, damaged: 0 })
+          : { sold: 0, returned: 0, damaged: 0 };
+        const rev = (Number(r.sold) || 0) * (Number(d.price) || 0);
+        rows.push([targetDate, store.name, seller, d.productName, d.quantity, r.sold, r.returned, r.damaged || 0, Number(d.price).toFixed(2), rev.toFixed(2)]);
+      });
+    });
+  });
+
+  if (rows.length === 0) { alert('No daily sales data to export for ' + targetDate); return; }
+  const csv = [header, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `daily_sales_${targetDate}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+// --- MONTHLY REPORT ---
+window.renderAdminMonthlyReport = function() {
+  if (currentUser?.role !== 'owner') return;
+  const monthEl = document.getElementById('admin-report-month');
+  const storeEl = document.getElementById('admin-report-store');
+  const searchEl = document.getElementById('mr-product-search');
+
+  const movementBody = document.getElementById('mr-movement-body');
+  const sellersSumBody = document.getElementById('mr-sellers-summary-body');
+  const sellersDetBody = document.getElementById('mr-sellers-detail-body');
+  const restocksBody = document.getElementById('mr-restocks-body');
+  const damagedBody = document.getElementById('mr-damaged-body');
+  const noticeEl = document.getElementById('admin-monthly-snapshot-notice');
+
+  if (!movementBody) return;
+
+  const targetMonth = monthEl?.value || getCurrentYearMonth();
+  const storeFilter = storeEl?.value || 'all';
+  const prodQuery = (searchEl?.value || '').toLowerCase().trim();
+  const stores = getTargetStores(storeFilter);
+  const isCurrentMonth = targetMonth === getCurrentYearMonth();
+
+  let totalInitialUnits = 0, totalInitialVal = 0;
+  let totalRestockUnits = 0, totalRestockVal = 0;
+  let totalDamagedUnits = 0, totalDamagedVal = 0;
+  let totalSoldUnits = 0, totalSoldVal = 0;
+  let totalLeftUnits = 0, totalLeftVal = 0;
+
+  const missingSnapshots = [];
+  const productMap = {}; // keyed by sku || productId for cross-store aggregation when 'all'
+  const sellerSummaryMap = {}; // keyed by store::seller
+  const sellerDetailMap = {};  // keyed by store::seller::product
+  const restockRows = [];
+  const damageRows = [];
+
+  function ensureProdEntry(key, sku, name, price) {
+    if (!productMap[key]) {
+      productMap[key] = {
+        sku: sku || key,
+        name: name || key,
+        price: Number(price) || 0,
+        initial: 0,
+        hasInitial: false,
+        restocked: 0,
+        sold: 0,
+        damaged: 0,
+        liveStock: 0
+      };
+    }
+    return productMap[key];
+  }
+
+  stores.forEach(store => {
+    const sd = (state.storeData && state.storeData[store.id]) || { products: [], trips: [], restocks: [], damagedGoods: [], monthlySnapshots: [] };
+    const prodKeyById = {};
+
+    (sd.products || []).forEach(p => {
+      const key = (p.sku || p.id).toUpperCase();
+      prodKeyById[p.id] = key;
+      const entry = ensureProdEntry(key, p.sku, p.name, p.price);
+      entry.liveStock += Number(p.stock) || 0;
+    });
+
+    // 1. Initial Stock Snapshot for targetMonth
+    const snap = (sd.monthlySnapshots || []).find(s => s.month === targetMonth);
+    if (!snap) {
+      missingSnapshots.push(store.name);
+    } else {
+      (snap.items || []).forEach(item => {
+        const key = prodKeyById[item.productId] || (item.sku || item.productId).toUpperCase();
+        const entry = ensureProdEntry(key, item.sku, item.productName, item.price);
+        const qty = Number(item.stock) || 0;
+        const val = Number(item.value) || (qty * entry.price);
+        entry.initial += qty;
+        entry.hasInitial = true;
+        totalInitialUnits += qty;
+        totalInitialVal += val;
+      });
+    }
+
+    // 2. Factory Restocks in targetMonth
+    (sd.restocks || []).forEach(r => {
+      if (!(r.date || '').startsWith(targetMonth)) return;
+      totalRestockUnits += Number(r.totalUnits) || 0;
+      totalRestockVal += Number(r.totalValue) || 0;
+      restockRows.push({
+        storeName: store.name,
+        date: r.date,
+        invoiceNo: r.invoiceNo || '—',
+        supplier: r.supplier || 'Factory',
+        units: Number(r.totalUnits) || 0,
+        value: Number(r.totalValue) || 0
+      });
+
+      (r.items || []).forEach(item => {
+        const key = prodKeyById[item.productId] || (item.sku || item.productId).toUpperCase();
+        const entry = ensureProdEntry(key, item.sku, item.productName, item.price);
+        entry.restocked += Number(item.quantity) || 0;
+      });
+    });
+
+    // 3. Warehouse Damaged Goods in targetMonth
+    (sd.damagedGoods || []).forEach(d => {
+      if (!(d.date || '').startsWith(targetMonth)) return;
+      const qty = Number(d.quantity) || 0;
+      const loss = Number(d.lossValue) || (qty * (Number(d.unitPrice) || 0));
+      totalDamagedUnits += qty;
+      totalDamagedVal += loss;
+
+      const key = prodKeyById[d.productId] || (d.sku || d.productId).toUpperCase();
+      const entry = ensureProdEntry(key, d.sku, d.productName, d.unitPrice);
+      entry.damaged += qty;
+
+      damageRows.push({
+        date: d.date,
+        source: `Warehouse (${store.name})`,
+        product: d.productName || d.productId,
+        qty,
+        loss
+      });
+    });
+
+    // 4. Sales & Route Return Damages in targetMonth
+    (sd.trips || []).forEach(t => {
+      if (t.status !== 'completed' || !(t.date || '').startsWith(targetMonth)) return;
+      const seller = (t.salesPersonName || t.driverName || 'Sales Person').trim();
+      const sKey = `${store.id}::${seller}`;
+      if (!sellerSummaryMap[sKey]) {
+        sellerSummaryMap[sKey] = { storeName: store.name, seller, routes: 0, units: 0, revenue: 0 };
+      }
+      sellerSummaryMap[sKey].routes += 1;
+
+      (t.dispatchData || []).forEach(d => {
+        const r = (t.returnData || []).find(x => x.productId === d.productId) || { sold: 0, damaged: 0 };
+        const soldQty = Number(r.sold) || 0;
+        const dmgQty = Number(r.damaged) || 0;
+        const price = Number(d.price) || 0;
+        const lineRev = soldQty * price;
+        const lineDmgLoss = dmgQty * price;
+
+        const prod = (sd.products || []).find(p => p.id === d.productId);
+        const key = prodKeyById[d.productId] || (prod?.sku || d.productId).toUpperCase();
+        const entry = ensureProdEntry(key, prod?.sku || '', d.productName, price);
+
+        entry.sold += soldQty;
+        entry.damaged += dmgQty;
+
+        totalSoldUnits += soldQty;
+        totalSoldVal += lineRev;
+
+        if (dmgQty > 0) {
+          totalDamagedUnits += dmgQty;
+          totalDamagedVal += lineDmgLoss;
+          damageRows.push({
+            date: t.date,
+            source: `Route: ${seller} (${store.name})`,
+            product: d.productName || d.productId,
+            qty: dmgQty,
+            loss: lineDmgLoss
+          });
+        }
+
+        if (soldQty > 0) {
+          sellerSummaryMap[sKey].units += soldQty;
+          sellerSummaryMap[sKey].revenue += lineRev;
+
+          const detKey = `${sKey}::${key}`;
+          if (!sellerDetailMap[detKey]) {
+            sellerDetailMap[detKey] = { storeName: store.name, seller, product: d.productName || key, qty: 0, revenue: 0 };
+          }
+          sellerDetailMap[detKey].qty += soldQty;
+          sellerDetailMap[detKey].revenue += lineRev;
+        }
+      });
+    });
+  });
+
+  // Compute Left Stock for each product
+  const movementList = Object.values(productMap).map(item => {
+    let leftStock = item.liveStock;
+    if (!isCurrentMonth && item.hasInitial) {
+      leftStock = Math.max(0, item.initial + item.restocked - item.sold - item.damaged);
+    }
+    const leftVal = leftStock * item.price;
+    totalLeftUnits += leftStock;
+    totalLeftVal += leftVal;
+    return { ...item, leftStock, leftVal };
+  });
+
+  // Snapshot Notice
+  if (noticeEl) {
+    if (missingSnapshots.length > 0) {
+      noticeEl.textContent = `Note: No Initial Stock Snapshot recorded for ${formatYearMonthDisplay(targetMonth)} in: ${missingSnapshots.join(', ')}. Record it in Stock → Monthly Initial Stock to lock opening balances.`;
+      noticeEl.classList.remove('d-none');
+    } else {
+      noticeEl.classList.add('d-none');
+    }
+  }
+
+  // Update 5 Metric Cards
+  const fmtMoney = v => `ETB ${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  document.getElementById('mr-initial-units').textContent = totalInitialUnits.toLocaleString();
+  document.getElementById('mr-initial-val').textContent = fmtMoney(totalInitialVal);
+  document.getElementById('mr-restock-units').textContent = totalRestockUnits.toLocaleString();
+  document.getElementById('mr-restock-val').textContent = fmtMoney(totalRestockVal);
+  document.getElementById('mr-damaged-units').textContent = totalDamagedUnits.toLocaleString();
+  document.getElementById('mr-damaged-val').textContent = fmtMoney(totalDamagedVal);
+  document.getElementById('mr-sold-units').textContent = totalSoldUnits.toLocaleString();
+  document.getElementById('mr-sold-val').textContent = fmtMoney(totalSoldVal);
+  document.getElementById('mr-left-units').textContent = totalLeftUnits.toLocaleString();
+  document.getElementById('mr-left-val').textContent = fmtMoney(totalLeftVal);
+
+  // Render A. Movement Table
+  const filteredMove = movementList.filter(m => {
+    if (!prodQuery) return true;
+    return m.name.toLowerCase().includes(prodQuery) || m.sku.toLowerCase().includes(prodQuery);
+  });
+
+  movementBody.innerHTML = '';
+  if (filteredMove.length === 0) {
+    movementBody.innerHTML = '<tr><td colspan="8" class="text-center text-secondary" style="padding:24px;">No product records found.</td></tr>';
+  } else {
+    filteredMove.forEach(m => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><code>${m.sku}</code></td>
+        <td><strong>${m.name}</strong></td>
+        <td class="text-right">${m.hasInitial ? m.initial.toLocaleString() : '<span class="text-secondary">—</span>'}</td>
+        <td class="text-right ${m.restocked > 0 ? 'text-accent font-bold' : 'text-secondary'}">${m.restocked > 0 ? '+' + m.restocked.toLocaleString() : '0'}</td>
+        <td class="text-right ${m.sold > 0 ? 'font-bold' : 'text-secondary'}">${m.sold.toLocaleString()}</td>
+        <td class="text-right ${m.damaged > 0 ? 'text-danger font-bold' : 'text-secondary'}">${m.damaged.toLocaleString()}</td>
+        <td class="text-right font-bold">${m.leftStock.toLocaleString()}</td>
+        <td class="text-right text-accent font-bold">${fmtMoney(m.leftVal)}</td>
+      `;
+      movementBody.appendChild(tr);
+    });
+  }
+
+  // Render B1. Sellers Summary
+  const sellersSum = Object.values(sellerSummaryMap).sort((a, b) => b.revenue - a.revenue);
+  sellersSumBody.innerHTML = '';
+  if (sellersSum.length === 0) {
+    sellersSumBody.innerHTML = '<tr><td colspan="4" class="text-center text-secondary" style="padding:20px;">No completed sales in this month.</td></tr>';
+  } else {
+    sellersSum.forEach(s => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><strong>${s.seller}</strong> <span class="text-secondary" style="font-size:0.75rem;">(${s.storeName})</span></td>
+        <td class="text-center">${s.routes}</td>
+        <td class="text-right font-bold">${s.units.toLocaleString()}</td>
+        <td class="text-right text-accent font-bold">${fmtMoney(s.revenue)}</td>
+      `;
+      sellersSumBody.appendChild(tr);
+    });
+  }
+
+  // Render B2. Who Sold What Detail
+  const sellersDet = Object.values(sellerDetailMap).sort((a, b) => b.revenue - a.revenue);
+  sellersDetBody.innerHTML = '';
+  if (sellersDet.length === 0) {
+    sellersDetBody.innerHTML = '<tr><td colspan="4" class="text-center text-secondary" style="padding:20px;">No product sales in this month.</td></tr>';
+  } else {
+    sellersDet.forEach(d => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><strong>${d.seller}</strong></td>
+        <td>${d.product}</td>
+        <td class="text-right font-bold">${d.qty.toLocaleString()}</td>
+        <td class="text-right text-accent font-bold">${fmtMoney(d.revenue)}</td>
+      `;
+      sellersDetBody.appendChild(tr);
+    });
+  }
+
+  // Render C. Restocks in Month
+  restocksBody.innerHTML = '';
+  if (restockRows.length === 0) {
+    restocksBody.innerHTML = '<tr><td colspan="5" class="text-center text-secondary" style="padding:20px;">No factory restocks in this month.</td></tr>';
+  } else {
+    restockRows.forEach(r => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${r.date}</td>
+        <td><strong>${r.invoiceNo}</strong></td>
+        <td>${r.supplier} <span class="text-secondary" style="font-size:0.75rem;">(${r.storeName})</span></td>
+        <td class="text-right font-bold">${r.units.toLocaleString()}</td>
+        <td class="text-right text-accent font-bold">${fmtMoney(r.value)}</td>
+      `;
+      restocksBody.appendChild(tr);
+    });
+  }
+
+  // Render D. Damaged Goods in Month
+  damagedBody.innerHTML = '';
+  if (damageRows.length === 0) {
+    damagedBody.innerHTML = '<tr><td colspan="5" class="text-center text-secondary" style="padding:20px;">No damaged goods in this month.</td></tr>';
+  } else {
+    damageRows.forEach(d => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${d.date}</td>
+        <td><span class="badge badge-warning">${d.source}</span></td>
+        <td>${d.product}</td>
+        <td class="text-right text-danger font-bold">${d.qty}</td>
+        <td class="text-right text-danger font-bold">${fmtMoney(d.loss)}</td>
+      `;
+      damagedBody.appendChild(tr);
+    });
+  }
+};
+
+window.exportAdminMonthlyCSV = function() {
+  const targetMonth = document.getElementById('admin-report-month')?.value || getCurrentYearMonth();
+  const tbody = document.getElementById('mr-movement-body');
+  if (!tbody) return;
+  const trs = [...tbody.querySelectorAll('tr')];
+  if (trs.length === 0 || trs[0].children.length < 8) {
+    alert('No monthly report rows to export.');
+    return;
+  }
+  const header = ['Month', 'SKU', 'Product Name', 'Initial Stock', 'Restocked', 'Sold', 'Damaged', 'Left Stock', 'Left Value (ETB)'];
+  const rows = trs.map(tr => {
+    const cells = [...tr.children].map(td => td.textContent.trim());
+    return [targetMonth, ...cells];
+  });
+  const csv = [header, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `monthly_report_${targetMonth}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
